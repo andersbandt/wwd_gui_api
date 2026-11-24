@@ -56,13 +56,16 @@ IMU_HEALTH_EVENTS = {
 # these values are on flash, so renumbering rewrites the meaning of old dumps.
 ACTIVITY_NAMES = {
     0: "none",
-    1: "running",
+    1: "exercise",      # was "running" until 2026-11-23 (same id, renamed on the watch)
     2: "eating",
     3: "working",
     4: "watching TV",
     5: "phone",
     6: "cleaning",
     7: "driving",
+    8: "hobbies",
+    9: "computer",
+    10: "social",
 }
 
 HDR_FMT = "<HHH"  # record_type, length, dt_ticks

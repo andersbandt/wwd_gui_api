@@ -48,8 +48,22 @@ STATUS_FMT = "<IhhhIBHBB"
 STATUS_LEN = struct.calcsize(STATUS_FMT)
 assert STATUS_LEN == 19, STATUS_LEN
 
-# activity_id_t in src/activity/activity.h
-ACTIVITY_NAMES = {0: "none", 1: "running"}
+# Mirrors activity_id_t (WWD-n src/activity/activity.h) and
+# dump_decoder.ACTIVITY_NAMES. Copied, not imported: dump_decoder pulls in
+# pandas, which this lightweight BlueZ client should not need.
+ACTIVITY_NAMES = {
+    0: "none",
+    1: "exercise",      # was "running" until 2026-11-23 (same id)
+    2: "eating",
+    3: "working",
+    4: "watching TV",
+    5: "phone",
+    6: "cleaning",
+    7: "driving",
+    8: "hobbies",
+    9: "computer",
+    10: "social",
+}
 
 # Refuse to send anything the firmware would reject anyway (see write_time()
 # in ble.c): a bogus early timestamp would set the clock to 1970 AND make

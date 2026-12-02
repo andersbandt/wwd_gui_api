@@ -171,6 +171,14 @@ All log files are written to the `data/` directory with timestamped filenames.
   CSV (`time_s, CH1, ...`) or MATLAB `.mat` (`t`, `CHn`, `fs`, `meta` struct). Used by
   the OSC Capture panel's "Waveform data" option, which stops the scope first so the
   measurements, screenshot and data share one acquisition, and downloads WORD (16-bit).
+- `waveform_measure.py` — offline analysis of those waveform files: `load()` (.csv/.mat),
+  `channel_math(traces, "CH1-CH2")` (+/- only; refuses channels with different time
+  bases rather than resampling), and `measure_edges()` for rise/fall times. Top/base
+  come from a histogram (IEEE 181 style) so overshoot doesn't shift the 10/90 levels;
+  edges need a full low→high excursion, so noise and records cut mid-edge don't add
+  false edges; `undersampled` flags edges under 4 samples. `plot_edges()` shades each
+  measured edge. `analyze_file()` is the shared entry point for the OSC tab's
+  Analyze button and the CLI: `python -m common.waveform_measure cap.csv --math CH1-CH2 --plot`.
 - `subprocessor.py` — Subprocess execution utilities
 - `usb_api.py` — USB device enumeration
 - `device_protocol.py` — binary client for the WWD-n firmware's host command protocol
@@ -249,7 +257,10 @@ Each tab is in `gui/guiTab_N_*.py`:
     optionally writes a screenshot PNG beside it. The filename template and the
     user-defined fields feed both the filename and the CSV columns, so a sweep of
     Vin/temperature/load stays self-describing. Orchestration lives in
-    `OscService.capture()`; naming in `common/capture_naming.py`.
+    `OscService.capture()`; naming in `common/capture_naming.py`. The panel's
+    **Analyze...** button opens a file chooser on any saved waveform file (deliberately
+    not tied to the latest capture) and runs `waveform_measure.analyze_file()` with the
+    optional Math entry (`CH1-CH2`, comma-separated); works with no scope connected.
 
 Each tab has:
 - Constructor that receives `(notebook, controller, basefilepath, theme_config, [autoconnect])`
@@ -314,6 +325,9 @@ git submodule update --init
     recording fake connection for each scope model, so a missing `config.ini` key
     fails in CI instead of under the tech's mouse; also pins the MSO64's
     Keysight→Tek translations, waveform scaling and screenshot sequence
+  - `test_waveform_measure.py` — rise/fall and channel math on synthetic linear-edge
+    waveforms (exact answers), plus noise, overshoot, cut-off edges and a round trip
+    through `waveform_export`
   - `manual_osc_capture_check.py` — **not** collected by pytest; run it by hand with a
     scope plugged in (`python3 tests/manual_osc_capture_check.py [--model MSO64]`) to
     verify the parts the fakes can't: a real VISA session, a complete screenshot

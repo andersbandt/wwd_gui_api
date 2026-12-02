@@ -18,6 +18,7 @@ from EEequipment.equipment_manager import COMMUNICATION_ERRORS
 from common import capture_naming
 from common import path_helper
 from common import waveform_export
+from common import waveform_measure
 
 # import user defined GUI modules
 from gui import gui_helper as guih
@@ -850,6 +851,26 @@ class TabOSC(guic.ThemedFrame):
         self.btn_capture.grid(row=cur_row, column=0, columnspan=2, padx=px, pady=py)
         tk.Button(fr, text="Open Folder", width=11, command=self.open_run_folder).grid(
             row=cur_row, column=2, padx=px, pady=py)
+        cur_row += 1
+
+        # --- offline analysis of any saved waveform file (no scope needed) ---
+        lbl_math = ttk.Label(fr, text="Math", style="TLabel")
+        lbl_math.grid(row=cur_row, column=0, padx=px, pady=py, sticky="w")
+        guic.Tooltip(lbl_math,
+                     "Optional channel math for Analyze, e.g. CH1-CH2 for a\n"
+                     "differential pair. Separate several with commas.\n"
+                     "Only + and - are supported. Leave blank for none.")
+        self.analyze_math_var = tk.StringVar(value="")
+        tk.Entry(fr, textvariable=self.analyze_math_var, width=12).grid(
+            row=cur_row, column=1, padx=px, pady=py, sticky="w")
+        btn_analyze = tk.Button(fr, text="Analyze...", width=11, command=self.analyze_waveform_file)
+        btn_analyze.grid(row=cur_row, column=2, padx=px, pady=py)
+        guic.Tooltip(btn_analyze,
+                     "Pick a saved waveform file (.csv/.mat from 'Waveform data')\n"
+                     "and measure 10-90% rise and fall times on every channel\n"
+                     "plus any Math traces. Results go to the console; each\n"
+                     "trace is plotted with its measured edges shaded.\n"
+                     "Works offline: no scope connection needed.")
 
         # Seed the two fields nearly every sweep needs; prefix feeds the
         # default template, the second is the variable being swept.
@@ -963,6 +984,40 @@ class TabOSC(guic.ThemedFrame):
                 subprocess.Popen(["xdg-open", run_dir])
         except OSError as e:
             guih.alert_user("Can't open folder", str(e), "error")
+
+    def analyze_waveform_file(self):
+        """Ask for a waveform file, measure rise/fall (+ math traces), print and plot."""
+        run_dir = self.capture_dir_var.get().strip()
+        if not os.path.isdir(run_dir):
+            run_dir = os.path.dirname(run_dir)  # the capture root, if today's run is unstarted
+        path = filedialog.askopenfilename(
+            title="Select a waveform file",
+            initialdir=run_dir if os.path.isdir(run_dir) else None,
+            filetypes=[("Waveform data", "*.csv *.mat"), ("All files", "*.*")])
+        if not path:
+            return
+
+        math_exprs = waveform_measure.parse_math(self.analyze_math_var.get())
+        self.prompt.print(f"Analyzing {os.path.basename(path)}...")
+        self.update_idletasks()
+        try:
+            results = waveform_measure.analyze_file(path, math=math_exprs)
+        except (waveform_measure.WaveformError, OSError, ValueError) as e:
+            # ValueError also covers a CSV pandas can't parse at all
+            self.prompt.print(f"Analyze failed: {e}", "error")
+            return
+
+        for trace, report in results:
+            if isinstance(report, waveform_measure.EdgeReport):
+                for line in waveform_measure.format_report(report).splitlines():
+                    self.prompt.print(line)
+            else:
+                self.prompt.print(f"{trace.name}: {report}", "warning")
+        # Matplotlib's Tk backend builds figures on this (GUI) thread; show()
+        # without blocking so the tab stays usable while the plots are open.
+        waveform_measure.plot_results(results, show=False)
+        import matplotlib.pyplot as plt
+        plt.show(block=False)
 
     def do_capture(self):
         """Validate on the GUI thread, then do the instrument I/O off it."""

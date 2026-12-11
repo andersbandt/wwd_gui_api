@@ -43,6 +43,7 @@ RECORD_TYPE_NAMES = {
     7: "WEAR_STATE",
     8: "ACTIVITY",
     9: "IMU_HEALTH",
+    10: "MCP_HEALTH",
 }
 
 # struct record_imu_health.event in nvs.h.
@@ -50,6 +51,15 @@ IMU_HEALTH_EVENTS = {
     0: "stall",
     1: "recovered",
     2: "recovery_failed",
+}
+
+# struct record_mcp_health.event in nvs.h / enum mcp_health_event in
+# src/hardware/mcp23008_health.h. A healthy board never writes one.
+MCP_HEALTH_EVENTS = {
+    0: "config_repaired",
+    1: "config_repair_failed",
+    2: "int_stuck_kicked",
+    3: "int_stuck_forced",
 }
 
 # activity_id_t in src/activity/activity.h — must match exactly. Append only:
@@ -81,6 +91,7 @@ PAYLOAD_FMT = {
     "ACTIVITY": "<BBHI",      # event, activity_id, session_seq, nand_offset
     "POWER": "<BH",           # mode, voltage_mv
     "IMU_HEALTH": "<BBhH",    # event, pwr_mgmt0, raw_temp, frozen_ticks
+    "MCP_HEALTH": "<BBBB",    # event, mismatch bitmask, iodir read, gpinten read
     # RESET_MARKER has no payload
 }
 
@@ -279,6 +290,20 @@ def decode_dump(data, accel_fsr_g=16, gyro_fsr_dps=2000, page_size=PAGE_SIZE,
                     row["imu_gyro_mode"] = (pwr >> 2) & 0x03 if pwr != 0xFF else None
                     row["imu_health_raw_temp"] = hl_raw
                     row["imu_health_frozen_ticks"] = hl_ticks
+                elif type_name == "MCP_HEALTH" and struct.calcsize(PAYLOAD_FMT["MCP_HEALTH"]) == len(payload):
+                    # The button expander was found misconfigured (or its INT
+                    # line stuck) and the firmware repaired it — i.e. the
+                    # "buttons dead / screen won't wake" fault, timestamped.
+                    # mismatch bits: 0 IODIR, 1 IPOL, 2 GPINTEN, 3 DEFVAL,
+                    # 4 INTCON, 5 IOCON, 6 GPPU, 7 OLAT. iodir 0xFF + gpinten
+                    # 0x00 is the chip's power-on-reset state (a brownout).
+                    mh_event, mh_mask, mh_iodir, mh_gpinten = struct.unpack(
+                        PAYLOAD_FMT["MCP_HEALTH"], payload)
+                    row["mcp_health_event"] = MCP_HEALTH_EVENTS.get(
+                        mh_event, f"unknown_{mh_event}")
+                    row["mcp_mismatch"] = mh_mask
+                    row["mcp_iodir"] = mh_iodir
+                    row["mcp_gpinten"] = mh_gpinten
 
             row["segment"] = segment
             row["boot"] = boot

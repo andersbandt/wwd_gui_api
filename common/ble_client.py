@@ -43,10 +43,13 @@ UUID_STATUS = "a7f30002-6b5d-4f2e-9c88-2d1f7e4a0b11"
 UUID_TIME = "a7f30003-6b5d-4f2e-9c88-2d1f7e4a0b11"
 
 # struct wwd_status in src/ble/ble.c — __packed little-endian, so the C layout
-# IS the wire format. 19 bytes, chosen to fit the default 23-byte ATT MTU.
-STATUS_FMT = "<IhhhIBHBB"
+# IS the wire format. 20 bytes = the most the default 23-byte ATT MTU carries.
+# Firmware before 2026-11-24 sends the first 19 (no mcp_faults); fields are
+# append-only, so an old reply decodes as a prefix with mcp_faults = None.
+STATUS_FMT = "<IhhhIBHBBB"
 STATUS_LEN = struct.calcsize(STATUS_FMT)
-assert STATUS_LEN == 19, STATUS_LEN
+assert STATUS_LEN == 20, STATUS_LEN
+STATUS_FMT_V1 = "<IhhhIBHBB"   # 19 bytes, firmware before mcp_faults
 
 # Mirrors activity_id_t (WWD-n src/activity/activity.h) and
 # dump_decoder.ACTIVITY_NAMES. Copied, not imported: dump_decoder pulls in
@@ -188,8 +191,13 @@ def find_chrc(bus, dev_path, uuid):
 
 
 def decode_status(raw):
+    raw = bytes(raw)
+    if len(raw) == struct.calcsize(STATUS_FMT_V1):
+        fields = struct.unpack(STATUS_FMT_V1, raw) + (None,)
+    else:
+        fields = struct.unpack(STATUS_FMT, raw)
     (uptime_s, batt_mv, imu_raw, soc_centi,
-     steps, act_id, seq, worn, time_valid) = struct.unpack(STATUS_FMT, bytes(raw))
+     steps, act_id, seq, worn, time_valid, mcp_faults) = fields
     return {
         "uptime_s": uptime_s,
         "batt_mv": batt_mv,
@@ -205,6 +213,11 @@ def decode_status(raw):
         "session_seq": seq,
         "worn": bool(worn),
         "time_valid": bool(time_valid),
+        # MCP23008 (button expander) faults the firmware detected and repaired
+        # since boot; each nibble saturates at 15. Nonzero = the "buttons dead /
+        # screen won't wake" fault happened. See mcp23008_health.h (WWD-n).
+        "mcp_repairs": None if mcp_faults is None else mcp_faults >> 4,
+        "mcp_int_clears": None if mcp_faults is None else mcp_faults & 0x0F,
     }
 
 
@@ -219,6 +232,12 @@ def print_status(s):
           (f"  seq={s['session_seq']}" if s['activity'] != "none" else ""))
     print(f"  worn        : {s['worn']}")
     print(f"  clock set   : {s['time_valid']}")
+    if s["mcp_repairs"] is None:
+        print("  MCP faults  : n/a (firmware predates the field)")
+    else:
+        flag = "" if (s["mcp_repairs"] or s["mcp_int_clears"]) == 0 else "   <-- FAULT SEEN"
+        print(f"  MCP faults  : config repairs {s['mcp_repairs']}, "
+              f"stuck-INT clears {s['mcp_int_clears']}{flag}")
 
 
 def cmd_scan(args):

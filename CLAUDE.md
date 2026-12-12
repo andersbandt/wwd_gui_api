@@ -161,10 +161,16 @@ All log files are written to the `data/` directory with timestamped filenames.
 - `path_helper.py` — Centralized path management (`get_project_root()`, `resolve_path()`, `get_config_path()`, `get_data_dir()`, `get_full_data_path()`). All bundled resources (`config/`, `data/`, `EEequipment/`) resolve against the project root — derived from `__file__`, never `os.getcwd()` — so the app can be launched from any working directory. Never hardcode a relative path like `"config/master.ini"`; use `resolve_path()`.
 - `capture_naming.py` — filename templating for OSC captures. `render()` expands
   a template like `{prefix}_Vin{Vin}_{n:03d}` from built-in tokens (`date`,
-  `time`, `datetime`, `n`, `model`) plus user-defined fields, sanitizing each
+  `time`, `datetime`, `n`, `model`, and `fields` -- the values of every field the template
+  doesn't name, joined by `_`; default template `{prefix}_{fields}_{n:03d}`) plus
+  user-defined fields, sanitizing each
   value for the filesystem; `next_index()` derives the capture counter from the
   run CSV's row count so it survives a restart. A bad token raises
   `TemplateError` rather than producing a surprising filename.
+- `waveform_export.py` — writes scope waveforms (driver `get_waveform_data()` dicts) to
+  CSV (`time_s, CH1, ...`) or MATLAB `.mat` (`t`, `CHn`, `fs`, `meta` struct). Used by
+  the OSC Capture panel's "Waveform data" option, which stops the scope first so the
+  measurements, screenshot and data share one acquisition, and downloads WORD (16-bit).
 - `subprocessor.py` — Subprocess execution utilities
 - `usb_api.py` — USB device enumeration
 - `device_protocol.py` — binary client for the WWD-n firmware's host command protocol
@@ -296,6 +302,8 @@ git submodule update --init
 - **todo.md** — Development task tracker with open issues, refactoring priorities, and architecture improvement plans. This is the primary task/TODO list.
 - **scripting.md** — Design notes for a planned scripting/automation system.
 - **docs/** — Screenshots and documentation assets.
+- **bench.py** — GUI-less playground: edit the SETTINGS block (KIND/MODEL/ADDRESS/BACKEND, no CLI args by design) and the `run(dev)` body, then `python -i bench.py` to get a prompt with the connected driver as `dev`.
+- **scope_debug.py** — step-by-step VISA/oscilloscope connection debugger (backends → resources → network ports → raw `*IDN?` → app connect path → optional capture flow). Stops at the first failing layer with a hint. Run `python scope_debug.py --help`.
 - **tests/** — pytest test suite (run with `pytest tests/`):
   - `test_dmm_drivers.py` — AST-based check that each DMM driver's model name matches a `CommandRegistry` entry; no hardware needed
   - `test_equipment_instantiation.py` — instantiates every `TestEquipment` subclass with connection I/O mocked out; catches unimplemented abstract methods
@@ -400,6 +408,16 @@ image comes back truncated. `PyVISAHandler.read_raw()` clears the term char for 
 duration of the read and restores it after. Use `conn.query_raw(cmd)` for these —
 a bare `write()` + `read_raw()` pair is not atomic and hands the block to whichever
 thread reads next.
+
+### MSO64: `*OPC?` hangs behind a pending Single acquisition
+On Tek 4/5/6 Series, `*OPC?` doesn't answer until every OPC-generating operation finishes, including a Single acquisition still waiting for its trigger. `MSO64._wait_opc()` checks `BUSY?` first and skips the wait when busy. Don't send a bare `*OPC?` from the MSO64 driver.
+
+Screenshots: the `SAVe:IMAGe` step worked on hardware, but the `FILESystem:READFile` read timed out. The likely cause is that the scope sends the file with no end-of-message flag, so `read_raw()` waits out the timeout. `get_screenshot()` therefore:
+1. Deletes any stale copy of the file.
+2. Polls `FILESystem:LDIR?` until the file is listed at a stable size.
+3. Reads exactly that many bytes (`ConnectionHandler.query_bytes`).
+
+`read_raw()` is used only if the scope can't list files. The `--trace` run tries both reads side by side. The driver also sends `HEADer OFF` / `VERBose ON` on connect so replies are bare values. Screenshot failures include the scope's own `ALLEv?` message. To pinpoint a hang on hardware: `python scope_debug.py --address <addr> --trace`.
 
 ### USB tab serial output: ANSI escape codes from Zephyr
 The USB tab's `display_serial_data` uses `prompt.print_ansi()` instead of `prompt.print()`. Zephyr's logging emits ANSI SGR color codes (`\x1b[1;31m` etc.). `print_ansi()` strips the escape sequences and maps them to Tkinter text tags so log levels render in color (red=error, yellow=warning, green=info).

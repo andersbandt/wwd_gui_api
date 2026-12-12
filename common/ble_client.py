@@ -174,8 +174,14 @@ def find_chrc(bus, dev_path, uuid):
 
 
 def decode_status(raw):
+    # Newer firmware appends fields, so decode the prefix we know and ignore the
+    # rest. Seen 2026-12-12: a 20-byte packet whose first 19 bytes are unchanged
+    # (setting the clock flips byte 18, time_valid); byte 19 is not yet decoded.
+    raw = bytes(raw)
+    if len(raw) < STATUS_LEN:
+        raise RuntimeError(f"status packet is {len(raw)} bytes, expected at least {STATUS_LEN}")
     (uptime_s, batt_mv, imu_raw, soc_centi,
-     steps, act_id, seq, worn, time_valid) = struct.unpack(STATUS_FMT, bytes(raw))
+     steps, act_id, seq, worn, time_valid) = struct.unpack(STATUS_FMT, raw[:STATUS_LEN])
     return {
         "uptime_s": uptime_s,
         "batt_mv": batt_mv,

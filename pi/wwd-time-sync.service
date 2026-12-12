@@ -1,0 +1,13 @@
+[Unit]
+Description=Set the WWD-n watch clock over Bluetooth
+Wants=bluetooth.service
+After=bluetooth.service time-sync.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -u /opt/wwd-time-sync/pi/wwd_time_sync.py
+DynamicUser=yes
+SupplementaryGroups=bluetooth
+Environment=PYTHONDONTWRITEBYTECODE=1
+TimeoutStartSec=300
+Nice=10

@@ -43,13 +43,30 @@ UUID_STATUS = "a7f30002-6b5d-4f2e-9c88-2d1f7e4a0b11"
 UUID_TIME = "a7f30003-6b5d-4f2e-9c88-2d1f7e4a0b11"
 
 # struct wwd_status in src/ble/ble.c — __packed little-endian, so the C layout
-# IS the wire format. 19 bytes, chosen to fit the default 23-byte ATT MTU.
-STATUS_FMT = "<IhhhIBHBB"
+# IS the wire format. 20 bytes = the most the default 23-byte ATT MTU carries.
+# Firmware before 2026-11-24 sends the first 19 (no mcp_faults); fields are
+# append-only, so an old reply decodes as a prefix with mcp_faults = None.
+STATUS_FMT = "<IhhhIBHBBB"
 STATUS_LEN = struct.calcsize(STATUS_FMT)
-assert STATUS_LEN == 19, STATUS_LEN
+assert STATUS_LEN == 20, STATUS_LEN
+STATUS_FMT_V1 = "<IhhhIBHBB"   # 19 bytes, firmware before mcp_faults
 
-# activity_id_t in src/activity/activity.h
-ACTIVITY_NAMES = {0: "none", 1: "running"}
+# Mirrors activity_id_t (WWD-n src/activity/activity.h) and
+# dump_decoder.ACTIVITY_NAMES. Copied, not imported: dump_decoder pulls in
+# pandas, which this lightweight BlueZ client should not need.
+ACTIVITY_NAMES = {
+    0: "none",
+    1: "exercise",      # was "running" until 2026-11-23 (same id)
+    2: "eating",
+    3: "working",
+    4: "watching TV",
+    5: "phone",
+    6: "cleaning",
+    7: "driving",
+    8: "hobbies",
+    9: "computer",
+    10: "social",
+}
 
 # Refuse to send anything the firmware would reject anyway (see write_time()
 # in ble.c): a bogus early timestamp would set the clock to 1970 AND make
@@ -174,14 +191,18 @@ def find_chrc(bus, dev_path, uuid):
 
 
 def decode_status(raw):
-    # Newer firmware appends fields, so decode the prefix we know and ignore the
-    # rest. Seen 2026-12-12: a 20-byte packet whose first 19 bytes are unchanged
-    # (setting the clock flips byte 18, time_valid); byte 19 is not yet decoded.
+    # Fields are append-only, so decode the prefix we know and ignore any extra
+    # bytes newer firmware adds.
     raw = bytes(raw)
+    v1_len = struct.calcsize(STATUS_FMT_V1)
+    if len(raw) < v1_len:
+        raise RuntimeError(f"status packet is {len(raw)} bytes, expected at least {v1_len}")
     if len(raw) < STATUS_LEN:
-        raise RuntimeError(f"status packet is {len(raw)} bytes, expected at least {STATUS_LEN}")
+        fields = struct.unpack(STATUS_FMT_V1, raw[:v1_len]) + (None,)
+    else:
+        fields = struct.unpack(STATUS_FMT, raw[:STATUS_LEN])
     (uptime_s, batt_mv, imu_raw, soc_centi,
-     steps, act_id, seq, worn, time_valid) = struct.unpack(STATUS_FMT, raw[:STATUS_LEN])
+     steps, act_id, seq, worn, time_valid, mcp_faults) = fields
     return {
         "uptime_s": uptime_s,
         "batt_mv": batt_mv,
@@ -197,6 +218,11 @@ def decode_status(raw):
         "session_seq": seq,
         "worn": bool(worn),
         "time_valid": bool(time_valid),
+        # MCP23008 (button expander) faults the firmware detected and repaired
+        # since boot; each nibble saturates at 15. Nonzero = the "buttons dead /
+        # screen won't wake" fault happened. See mcp23008_health.h (WWD-n).
+        "mcp_repairs": None if mcp_faults is None else mcp_faults >> 4,
+        "mcp_int_clears": None if mcp_faults is None else mcp_faults & 0x0F,
     }
 
 
@@ -211,6 +237,12 @@ def print_status(s):
           (f"  seq={s['session_seq']}" if s['activity'] != "none" else ""))
     print(f"  worn        : {s['worn']}")
     print(f"  clock set   : {s['time_valid']}")
+    if s["mcp_repairs"] is None:
+        print("  MCP faults  : n/a (firmware predates the field)")
+    else:
+        flag = "" if (s["mcp_repairs"] or s["mcp_int_clears"]) == 0 else "   <-- FAULT SEEN"
+        print(f"  MCP faults  : config repairs {s['mcp_repairs']}, "
+              f"stuck-INT clears {s['mcp_int_clears']}{flag}")
 
 
 def cmd_scan(args):
